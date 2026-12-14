@@ -78,3 +78,10 @@
 .notebooklm-export-button:focus:not(:focus-visible) {
   outline: none;
 }
+
+/* Hide left/studio panel export button when its panel is collapsed */
+.panel-header-collapsed #notebooklm-export-studio-btn,
+[data-panel-state="source-collapsed"] #notebooklm-export-studio-btn,
+[data-panel-state="studio-collapsed"] #notebooklm-export-studio-btn {
+  display: none !important;
+}
