@@ -15,16 +15,26 @@
     TIMEOUT_MS: 10000,
     RETRY_DELAY_MS: 100,
     MAX_RETRIES: 100,
-    CONTENT_LOAD_DELAY_MS: 2000, // Wait for content to load after clicking item
+    CONTENT_LOAD_DELAY_MS: 5000, // Wait for content to load after clicking item
     DOWNLOAD_DELAY_MS: 800, // Delay between multiple downloads
     SELECTORS: {
       CHAT_PANEL: '.chat-panel, chat-panel',
       CHAT_TOOLBAR: 'chat-panel-header, .chat-panel-header, .chat-panel .panel-header .chat-header-buttons, .chat-panel .panel-header',
+      SOURCE_PANEL: 'section.source-panel, .source-panel',
+      SOURCE_TOOLBAR: 'section.source-panel .panel-header, .source-panel .panel-header',
+      NOTES_LIST: 'mat-expansion-panel[data-testid="notes-list"], .notes-category-panel',
+      NOTE_ITEMS: 'div[data-testid="source-item"].single-source-container, [data-testid="source-item"]',
       STUDIO_PANEL: '.studio-panel',
       STUDIO_TOOLBAR: '.studio-panel .panel-header',
       STUDIO_ITEMS: 'artifact-library-note, artifact-library-item',
       // Content viewer: old UI used labs-tailwind-doc-viewer, new UI uses text-content-viewer
       DOC_VIEWER: 'labs-tailwind-doc-viewer, text-content-viewer',
+      EDITABLE_NOTE_VIEWERS: [
+        'note-editor [contenteditable="true"]',
+        'note-editor .ql-editor',
+        'note-editor .ProseMirror',
+        'note-editor textarea:not(.note-header__editable-title)'
+      ],
       MESSAGE_CONTAINER: ['.chat-panel-content', '.chat-panel', 'chat-panel', '.message-container', '.messages', '.conversation', '[role="log"]'],
       MESSAGE_ITEM: ['chat-message', '.individual-message', '[data-message-id]', '.message', '.chat-message'],
       USER_MESSAGE: ['.from-user-container', '[class*="from-user"]', '.user-message', '[data-role="user"]'],
@@ -193,94 +203,298 @@
       }
     }
 
-    // Inject Studio Export button
-    const studioToolbar = document.querySelector(CONFIG.SELECTORS.STUDIO_TOOLBAR);
-    if (studioToolbar && !document.getElementById('notebooklm-export-studio-btn')) {
-      const studioButton = createStudioExportButton('notebooklm-export-studio-btn', 'Export');
-      studioToolbar.appendChild(studioButton);
-      console.log('[NotebookLM Exporter] Studio Export button injected');
+    // Inject Notes/Studio Export button into left Sources panel header
+    const sourceToolbar = document.querySelector(CONFIG.SELECTORS.SOURCE_TOOLBAR);
+    if (sourceToolbar && !document.getElementById('notebooklm-export-studio-btn')) {
+      const exportButton = createStudioExportButton('notebooklm-export-studio-btn', 'Export');
+      exportButton.style.marginLeft = '8px';
+      exportButton.style.marginRight = '8px';
+      exportButton.style.flexShrink = '0';
+
+      let insertBeforeNode = null;
+      const collapseBtn = sourceToolbar.querySelector(
+        '.toggle-source-panel-button, button[aria-label*="Collapse"], button[aria-label*="Expand"]'
+      );
+      if (collapseBtn) {
+        let directChild = collapseBtn;
+        while (directChild && directChild.parentElement !== sourceToolbar) {
+          directChild = directChild.parentElement;
+        }
+        if (directChild && directChild.parentElement === sourceToolbar) {
+          insertBeforeNode = directChild;
+        }
+      }
+
+      if (insertBeforeNode) {
+        sourceToolbar.insertBefore(exportButton, insertBeforeNode);
+      } else {
+        sourceToolbar.appendChild(exportButton);
+      }
+      console.log('[NotebookLM Exporter] Left-panel Export button injected');
     }
   }
 
   /**
-   * Inject radio buttons next to Studio items (single selection)
+   * Create a radio button container for Notes / Studio items
+   */
+  function createStudioRadioOption(id, value, marginRight) {
+    const radioContainer = document.createElement('div');
+    radioContainer.className = 'studio-export-radio-container';
+    Object.assign(radioContainer.style, {
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: '0',
+      marginRight,
+      verticalAlign: 'middle',
+      // Lift above full-card overlay buttons so clicks reach the radio
+      position: 'relative',
+      zIndex: '10'
+    });
+
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'studio-export-item';
+    radio.className = 'studio-export-radio';
+    radio.id = id;
+    radio.value = value;
+    Object.assign(radio.style, {
+      width: '18px',
+      height: '18px',
+      margin: '0',
+      cursor: 'pointer',
+      accentColor: '#1a73e8'
+    });
+
+    const stopPropagation = (event) => {
+      event.stopPropagation();
+    };
+    radioContainer.addEventListener('click', stopPropagation);
+    radio.addEventListener('click', stopPropagation);
+
+    radioContainer.appendChild(radio);
+    return { radioContainer, radio };
+  }
+
+  /**
+   * Inject radio buttons next to left-panel Notes and right-panel Studio items
    */
   function injectStudioCheckboxes() {
+    // 1. Left-side Notes list (Luminous UI moved Notes into .source-panel)
+    const sourcePanel = document.querySelector(CONFIG.SELECTORS.SOURCE_PANEL);
+    if (sourcePanel) {
+      const notesLists = sourcePanel.querySelectorAll(CONFIG.SELECTORS.NOTES_LIST);
+      let noteIndex = 0;
+
+      notesLists.forEach((notesList) => {
+        const noteItems = notesList.querySelectorAll(CONFIG.SELECTORS.NOTE_ITEMS);
+        noteItems.forEach((noteElement) => {
+          const currentIndex = noteIndex++;
+          if (noteElement.querySelector('.studio-export-radio-container')) {
+            return;
+          }
+
+          const { radioContainer, radio } = createStudioRadioOption(
+            `note-radio-${currentIndex}`,
+            currentIndex,
+            '-4px'
+          );
+
+          // Auto-select only when clicking the note item itself, not native checkboxes/menus
+          noteElement.addEventListener('click', (event) => {
+            if (!event.target.closest('.select-checkbox-container, [data-testid="source-item-more-button"], .studio-export-radio-container')) {
+              radio.checked = true;
+            }
+          });
+
+          // Insert before .icon-and-menu-container so button.source-stretched-button stays :first-child
+          const iconContainer = noteElement.querySelector('.icon-and-menu-container');
+          noteElement.insertBefore(radioContainer, iconContainer || noteElement.firstChild);
+        });
+      });
+    }
+
+    // 2. Right-side Studio items (Reports, Study Guides, etc.)
     const studioPanel = document.querySelector(CONFIG.SELECTORS.STUDIO_PANEL);
     if (!studioPanel) {
       return;
     }
 
-    // Select artifact-library-note elements which contain both the button and the content
-    const noteElements = studioPanel.querySelectorAll(CONFIG.SELECTORS.STUDIO_ITEMS);
+    const studioElements = studioPanel.querySelectorAll(CONFIG.SELECTORS.STUDIO_ITEMS);
+    const nonDocIcons = [
+      'audio_magic_eraser',
+      'audio_spark',
+      'subscriptions',
+      'videocam',
+      'flowchart',
+      'slides',
+      'stacked_bar_chart',
+      'auto_stories'
+    ];
 
-    noteElements.forEach((noteElement, index) => {
-      // Check if radio button already exists inside this note element
-      if (noteElement.querySelector('.studio-export-radio-container')) {
+    studioElements.forEach((itemElement, index) => {
+      if (itemElement.querySelector('.studio-export-radio-container')) {
         return;
       }
 
-      // Filter: skip non-document artifacts (Audio/Video Overview, Mind Map)
-      // which cannot be exported as markdown; documents like Notes and
-      // Reports pass through regardless of their icon
-      const nonDocIcons = ['audio_magic_eraser', 'subscriptions', 'flowchart'];
-      const itemText = noteElement.textContent || '';
+      const itemText = itemElement.textContent || '';
       if (nonDocIcons.some(icon => itemText.includes(icon))) {
         return;
       }
 
-      // Create radio container
-      const radioContainer = document.createElement('div');
-      radioContainer.className = 'studio-export-radio-container';
-      Object.assign(radioContainer.style, {
-        display: 'inline-flex',
-        alignItems: 'center',
-        marginRight: '8px',
-        verticalAlign: 'middle',
-        // Lift above the full-card overlay (button.artifact-stretched-button)
-        // so clicks reach the radio instead of the card button
-        position: 'relative',
-        zIndex: '10'
-      });
+      const { radioContainer, radio } = createStudioRadioOption(
+        `studio-radio-${index}`,
+        index,
+        '8px'
+      );
 
-      // Create radio button (single selection)
-      const radio = document.createElement('input');
-      radio.type = 'radio';
-      radio.name = 'studio-export-item';  // Same name for radio group
-      radio.className = 'studio-export-radio';
-      radio.id = `studio-radio-${index}`;
-      radio.value = index;
-      Object.assign(radio.style, {
-        width: '18px',
-        height: '18px',
-        cursor: 'pointer',
-        accentColor: '#1a73e8'
-      });
-
-      // Keep radio clicks from bubbling to the card, which would
-      // trigger NotebookLM's navigation into the note view
-      radio.addEventListener('click', (event) => {
-        event.stopPropagation();
-      });
-
-      // Auto-select when user clicks the item
-      noteElement.addEventListener('click', () => {
+      itemElement.addEventListener('click', () => {
         radio.checked = true;
       });
 
-      // Insert inside the note element, as the first child
-      // Make the note element a flex container to align items horizontally
-      noteElement.style.display = 'flex';
-      noteElement.style.flexDirection = 'row';
-      noteElement.style.alignItems = 'center';
+      itemElement.style.display = 'flex';
+      itemElement.style.flexDirection = 'row';
+      itemElement.style.alignItems = 'center';
 
-      radioContainer.appendChild(radio);
-      noteElement.insertBefore(radioContainer, noteElement.firstChild);
+      itemElement.insertBefore(radioContainer, itemElement.firstChild);
     });
   }
 
   /**
-   * Export selected Studio item (single selection with radio button)
+   * Check whether Studio panel is on its home/collapsed/hidden state
+   */
+  function isStudioHomeState(studioPanel) {
+    if (!studioPanel) {
+      return true;
+    }
+
+    const panelState = studioPanel.getAttribute('data-panel-state');
+    if (panelState) {
+      return panelState === 'studio-home'
+        || panelState === 'studio-collapsed'
+        || panelState === 'studio-hidden';
+    }
+
+    // Legacy UI fallback when data-panel-state is absent
+    return !studioPanel.querySelector(
+      `note-editor, report-viewer, ${CONFIG.SELECTORS.DOC_VIEWER}`
+    );
+  }
+
+  /**
+   * Find the active content viewer/editor element inside an open Studio view
+   */
+  function findOpenStudioContentElement(studioPanel) {
+    if (!studioPanel || isStudioHomeState(studioPanel)) {
+      return null;
+    }
+
+    const primarySelectors = [
+      'note-editor labs-tailwind-doc-viewer',
+      'report-viewer labs-tailwind-doc-viewer, report-viewer text-content-viewer',
+      CONFIG.SELECTORS.DOC_VIEWER,
+      ...CONFIG.SELECTORS.EDITABLE_NOTE_VIEWERS
+    ];
+
+    for (const selector of primarySelectors) {
+      const element = studioPanel.querySelector(selector);
+      if (element) {
+        return element;
+      }
+    }
+
+    // Fallback containers only when note-editor or report-viewer is mounted
+    if (studioPanel.querySelector('note-editor, report-viewer')) {
+      const fallbackSelectors = [
+        'note-editor .note-editor-wrapper',
+        'note-editor .note-editor',
+        'report-viewer .report-content',
+        '.panel-content-report-viewer',
+        '.artifact-content',
+        '.artifact-viewer'
+      ];
+
+      for (const selector of fallbackSelectors) {
+        const element = studioPanel.querySelector(selector);
+        if (element) {
+          return element;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Extract trimmed plain text from a content element or textarea
+   */
+  function getContentText(element) {
+    if (!element) {
+      return '';
+    }
+    if (element.tagName === 'TEXTAREA') {
+      return (element.value || '').trim();
+    }
+    return (element.textContent || '').trim();
+  }
+
+  /**
+   * Extract item title from a left-panel Note or right-panel Studio list item
+   */
+  function extractItemTitle(itemElement) {
+    if (!itemElement) {
+      return 'Studio-Item';
+    }
+
+    const titleEl = itemElement.querySelector(
+      '[data-testid="source-item-title"], .source-title, .artifact-title'
+    );
+    const titleText = titleEl ? titleEl.textContent.trim() : '';
+    if (titleText) {
+      return titleText;
+    }
+
+    const stretchedLabel = itemElement
+      .querySelector('button.source-stretched-button')
+      ?.getAttribute('aria-label')
+      ?.trim();
+    return stretchedLabel || 'Studio-Item';
+  }
+
+  /**
+   * Extract title of the currently open Note or Studio document
+   */
+  function extractOpenStudioTitle(studioPanel, fallbackItemElement) {
+    const titleInput = studioPanel.querySelector(
+      'note-editor input.note-header__editable-title, note-editor input[formcontrolname="name"], note-editor input[aria-label*="title"]'
+    );
+    if (titleInput && titleInput.value && titleInput.value.trim()) {
+      return titleInput.value.trim();
+    }
+
+    const openedLeftNote = document.querySelector(
+      'mat-expansion-panel[data-testid="notes-list"] [data-testid="source-item"].opened [data-testid="source-item-title"], .notes-category-panel [data-testid="source-item"].opened .source-title'
+    );
+    if (openedLeftNote && openedLeftNote.textContent.trim()) {
+      return openedLeftNote.textContent.trim();
+    }
+
+    const reportHeading = studioPanel.querySelector(
+      'report-viewer h1, report-viewer .report-title, .panel-content-report-viewer h1, .artifact-title'
+    );
+    if (reportHeading && reportHeading.textContent.trim()) {
+      return reportHeading.textContent.trim();
+    }
+
+    if (fallbackItemElement) {
+      return extractItemTitle(fallbackItemElement);
+    }
+
+    return 'Studio-Item';
+  }
+
+  /**
+   * Export currently open Note/document or selected Radio item
    */
   async function exportStudioItems(button, originalText) {
     const studioPanel = document.querySelector(CONFIG.SELECTORS.STUDIO_PANEL);
@@ -288,112 +502,111 @@
       throw new Error('Studio panel not found');
     }
 
-    // Find the selected radio button
-    const selectedRadio = studioPanel.querySelector('.studio-export-radio:checked');
-
-    if (!selectedRadio) {
-      throw new Error('No item selected');
-    }
+    let openedByExtension = false;
+    let selectedItemElement = null;
 
     try {
       button.textContent = 'Exporting...';
 
-      // Get the library item element containing the radio
-      const noteElement = selectedRadio.closest('artifact-library-note, artifact-library-item');
+      // Priority 1: Export what is currently open in Studio (WYSIWYG)
+      let contentSource = findOpenStudioContentElement(studioPanel);
 
-      if (!noteElement) {
-        throw new Error('Note element not found');
-      }
+      // Priority 2: Nothing open -> find checked radio item and open it
+      if (!contentSource) {
+        const selectedRadio = document.querySelector('.studio-export-radio:checked');
+        if (!selectedRadio) {
+          throw new Error('Open a note or select an item first');
+        }
 
-      // Extract title from note element using .artifact-title selector
-      const titleElement = noteElement.querySelector('.artifact-title');
-      const title = titleElement ? titleElement.textContent.trim() : 'Studio-Item';
+        selectedItemElement = selectedRadio.closest(
+          '[data-testid="source-item"], artifact-library-note, artifact-library-item'
+        );
+        if (!selectedItemElement) {
+          throw new Error('Note element not found');
+        }
 
-      console.log(`[NotebookLM Exporter] Exporting: "${title}"`);
+        const itemButton = selectedItemElement.querySelector(
+          'button.source-stretched-button, button.artifact-stretched-button, .artifact-item-button'
+        ) || selectedItemElement.querySelector('button');
 
-      // Find the clickable element inside the note element
-      // New UI uses div.artifact-item-button as the click target; a bare
-      // 'button' query would hit the mat-menu (three-dot) trigger instead
-      const itemButton = noteElement.querySelector('button.artifact-stretched-button')
-        || noteElement.querySelector('.artifact-item-button')
-        || noteElement.querySelector('button');
-
-      // Check if we're already viewing the Note content
-      let docViewer = studioPanel.querySelector(CONFIG.SELECTORS.DOC_VIEWER);
-
-      if (!docViewer) {
-        // We're on the list page, need to click into the Note
-        console.log(`[NotebookLM Exporter] Opening Note: "${title}"`);
+        const itemTitle = extractItemTitle(selectedItemElement);
+        console.log(`[NotebookLM Exporter] Opening item: "${itemTitle}"`);
         button.textContent = 'Opening Note...';
+        openedByExtension = true;
 
-        // Click the item button to open the Note
         if (itemButton) {
           itemButton.click();
         } else {
-          noteElement.click();
+          selectedItemElement.click();
         }
 
-        // Wait for content to load
         await waitForNoteContent(studioPanel, CONFIG.CONTENT_LOAD_DELAY_MS);
+        contentSource = findOpenStudioContentElement(studioPanel);
 
-        // Try to find the doc viewer again
-        docViewer = studioPanel.querySelector(CONFIG.SELECTORS.DOC_VIEWER);
-
-        if (!docViewer) {
-          throw new Error('Failed to load Note content. Please try opening the Note manually first.');
+        if (!contentSource) {
+          throw new Error('Failed to load Note content');
         }
       }
 
+      const title = extractOpenStudioTitle(studioPanel, selectedItemElement);
+      console.log(`[NotebookLM Exporter] Exporting: "${title}"`);
       button.textContent = 'Extracting content...';
 
-      // Extract content
-      const content = extractStudioItemContent();
-
-      if (!content || content.textContent.trim().length < 100) {
-        throw new Error('Content not found or too short. Please make sure the item is loaded.');
+      const content = extractStudioItemContent(studioPanel, contentSource);
+      if (!content || content.textContent.trim().length === 0) {
+        throw new Error('Note content is empty');
       }
 
-      // Convert to markdown
       const markdown = convertStudioItemToMarkdown(title, content);
-
-      // Generate filename
       const filename = generateStudioFilename(title);
-
-      // Download
       downloadMarkdown(markdown, filename);
 
       console.log(`[NotebookLM Exporter] Successfully exported: "${title}"`);
 
-      // Navigate back to Studio list page
-      await navigateBackToStudioList(studioPanel);
+      if (openedByExtension) {
+        await navigateBackToStudioList(studioPanel);
+      }
 
       showSuccessMessage(button, originalText);
 
     } catch (error) {
-      console.debug(`[NotebookLM Exporter] Export failed:`, error);
-      // Try to navigate back even on error
-      try {
-        await navigateBackToStudioList(studioPanel);
-      } catch (navError) {
-        console.warn('[NotebookLM Exporter] Failed to navigate back:', navError);
+      console.debug('[NotebookLM Exporter] Export failed:', error);
+      if (openedByExtension) {
+        try {
+          await navigateBackToStudioList(studioPanel);
+        } catch (navError) {
+          console.warn('[NotebookLM Exporter] Failed to navigate back:', navError);
+        }
       }
       throw error;
     }
   }
 
   /**
-   * Wait for Note content to load
+   * Wait for Note or Studio document content to load
    */
   async function waitForNoteContent(studioPanel, maxWaitMs) {
     const startTime = Date.now();
-    const checkInterval = 100; // Check every 100ms
+    const checkInterval = 100;
 
     while (Date.now() - startTime < maxWaitMs) {
-      const docViewer = studioPanel.querySelector(CONFIG.SELECTORS.DOC_VIEWER);
-      if (docViewer && docViewer.textContent?.trim().length > 100) {
-        console.log(`[NotebookLM Exporter] Note content loaded (${Date.now() - startTime}ms)`);
-        return;
+      const loadingOverlay = studioPanel.querySelector('.note-editor-loading-overlay');
+      const contentEl = findOpenStudioContentElement(studioPanel);
+
+      if (contentEl && !loadingOverlay) {
+        if (getContentText(contentEl).length > 0) {
+          // Allow one brief settle tick for Angular bindings to complete
+          await new Promise(resolve => setTimeout(resolve, 150));
+          console.log(`[NotebookLM Exporter] Note content loaded (${Date.now() - startTime}ms)`);
+          return;
+        }
+
+        // If an editable note is already mounted and empty after 800ms, let export report empty content
+        if (studioPanel.querySelector('note-editor') && Date.now() - startTime > 800) {
+          return;
+        }
       }
+
       await new Promise(resolve => setTimeout(resolve, checkInterval));
     }
 
@@ -401,115 +614,124 @@
   }
 
   /**
-   * Navigate back to Studio list page
+   * Navigate back to Studio home view
    */
   async function navigateBackToStudioList(studioPanel) {
     try {
-      // Check if we're in Note view (has "Studio > Note" in header)
-      const headerText = studioPanel.querySelector('.panel-header')?.textContent;
-      if (!headerText || !headerText.includes('Note')) {
-        console.log('[NotebookLM Exporter] Already on Studio list page');
+      if (isStudioHomeState(studioPanel)) {
+        console.log('[NotebookLM Exporter] Already on Studio home view');
         return;
       }
 
-      // Try multiple strategies to find the back button
-      const backButtonSelectors = [
-        'button[aria-label*="Back"]',
-        'button[aria-label*="back"]',
-        'button[aria-label*="Close"]',
-        'button[aria-label*="close"]',
-        'button mat-icon[fonticon="arrow_back"]',
-        '.panel-header button:first-child',
-        '.panel-header [role="button"]:first-child'
+      const isPanelCollapseButton = (btn) => {
+        if (!btn) {
+          return true;
+        }
+        const aria = btn.getAttribute('aria-label') || '';
+        return btn.classList.contains('toggle-studio-panel-button')
+          || aria.includes('Collapse studio panel');
+      };
+
+      const closeButtonSelectors = [
+        'button[aria-label="Close note view"]',
+        '.panel-header button[aria-label*="Close"]',
+        '.panel-header button[aria-label*="close"]',
+        '.panel-header button[aria-label*="Back"]',
+        '.panel-header button[aria-label*="back"]'
       ];
 
       let backButton = null;
-      for (const selector of backButtonSelectors) {
-        backButton = studioPanel.querySelector(selector);
-        if (backButton) {
-          console.log(`[NotebookLM Exporter] Found back button with selector: ${selector}`);
+      for (const selector of closeButtonSelectors) {
+        const candidate = studioPanel.querySelector(selector);
+        if (candidate && !isPanelCollapseButton(candidate)) {
+          backButton = candidate;
+          console.log(`[NotebookLM Exporter] Found close button with selector: ${selector}`);
           break;
         }
       }
 
-      // Also try finding button with arrow_back icon
       if (!backButton) {
-        const allButtons = studioPanel.querySelectorAll('.panel-header button');
-        for (const btn of allButtons) {
+        const headerButtons = studioPanel.querySelectorAll('.panel-header button');
+        for (const btn of headerButtons) {
+          if (isPanelCollapseButton(btn)) {
+            continue;
+          }
           const icon = btn.querySelector('mat-icon');
-          if (icon && icon.textContent.trim() === 'arrow_back') {
+          const iconText = icon ? icon.textContent.trim() : '';
+          if (iconText === 'collapse_content' || iconText === 'arrow_back' || iconText === 'close') {
             backButton = btn;
-            console.log('[NotebookLM Exporter] Found back button by icon content');
+            console.log(`[NotebookLM Exporter] Found close button by icon: ${iconText}`);
             break;
           }
         }
       }
 
+      if (!backButton) {
+        backButton = studioPanel.querySelector('.panel-header .panel-header-clickable');
+      }
+
       if (backButton) {
-        console.log('[NotebookLM Exporter] Navigating back to Studio list');
+        console.log('[NotebookLM Exporter] Navigating back to Studio home');
         backButton.click();
-        // Wait for navigation to complete
-        await new Promise(resolve => setTimeout(resolve, 500));
+
+        const startTime = Date.now();
+        while (Date.now() - startTime < 1000) {
+          if (isStudioHomeState(studioPanel)) {
+            break;
+          }
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
       } else {
-        console.warn('[NotebookLM Exporter] Back button not found, staying on Note page');
-        console.warn('[NotebookLM Exporter] Please manually navigate back to the Studio list');
+        console.warn('[NotebookLM Exporter] Back/close button not found, staying on Note page');
       }
     } catch (error) {
       console.warn('[NotebookLM Exporter] Error navigating back:', error);
-      // Don't throw - this is not critical
     }
   }
 
   /**
-   * Extract content from currently displayed Studio item
+   * Extract and clean content from currently displayed Studio item
    */
-  function extractStudioItemContent() {
-    const studioPanel = document.querySelector(CONFIG.SELECTORS.STUDIO_PANEL);
+  function extractStudioItemContent(studioPanelArg, prefoundElement) {
+    const studioPanel = studioPanelArg || document.querySelector(CONFIG.SELECTORS.STUDIO_PANEL);
     if (!studioPanel) {
       return document.createElement('div');
     }
 
-    // Primary selector: labs-tailwind-doc-viewer (the actual content viewer)
-    // This contains the clean article content without UI controls
-    const docViewer = studioPanel.querySelector(CONFIG.SELECTORS.DOC_VIEWER);
-
-    if (docViewer) {
-      const textContent = docViewer.textContent?.trim();
-      if (textContent && textContent.length > 100) {
-        console.log(`[NotebookLM Exporter] Content extracted from doc-viewer: ${textContent.length} chars`);
-        console.log(`[NotebookLM Exporter] Content preview: "${textContent.substring(0, 100)}..."`);
-        return docViewer.cloneNode(true);
-      }
+    const contentElement = prefoundElement || findOpenStudioContentElement(studioPanel);
+    if (!contentElement) {
+      console.warn('[NotebookLM Exporter] No open content viewer/editor found');
+      return document.createElement('div');
     }
 
-    // Fallback 1: Try note-editor form (contains doc-viewer)
-    const noteForm = studioPanel.querySelector('note-editor form');
-    if (noteForm) {
-      // Try to find doc-viewer inside the form
-      const innerDocViewer = noteForm.querySelector(CONFIG.SELECTORS.DOC_VIEWER);
-      if (innerDocViewer) {
-        console.log(`[NotebookLM Exporter] Using doc-viewer from note-editor form`);
-        return innerDocViewer.cloneNode(true);
-      }
+    if (contentElement.tagName === 'TEXTAREA') {
+      const container = document.createElement('div');
+      const lines = (contentElement.value || '').split(/\r?\n/);
+      lines.forEach((line) => {
+        const p = document.createElement('p');
+        p.textContent = line;
+        container.appendChild(p);
+      });
+      return container;
     }
 
-    // Fallback 2: Try other content selectors
-    const fallbackSelectors = [
-      '.artifact-content',
-      '.artifact-viewer',
-      '.panel-content'
+    const cloned = contentElement.cloneNode(true);
+    const editorChromeSelectors = [
+      '.ql-toolbar',
+      '.note-editor-loading-overlay',
+      '.note-title-container',
+      '.note-autosave-status',
+      '.note-view-footer',
+      '.read-only-notice',
+      '.note-editor-delete-button'
     ];
+    editorChromeSelectors.forEach((selector) => {
+      cloned.querySelectorAll(selector).forEach(el => el.remove());
+    });
 
-    for (const selector of fallbackSelectors) {
-      const fallbackArea = studioPanel.querySelector(selector);
-      if (fallbackArea && fallbackArea.textContent?.trim().length > 100) {
-        console.log(`[NotebookLM Exporter] Using fallback selector: ${selector}`);
-        return fallbackArea.cloneNode(true);
-      }
-    }
-
-    console.warn('[NotebookLM Exporter] No content area found, using studio panel');
-    return studioPanel.cloneNode(true);
+    const textContent = cloned.textContent?.trim() || '';
+    console.log(`[NotebookLM Exporter] Content extracted: ${textContent.length} chars`);
+    return cloned;
   }
 
   /**
